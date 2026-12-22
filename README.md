@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # WildID-AI
 
 Tiger detection, tracking and **re-identification** prototype with a Streamlit dashboard.
@@ -52,3 +53,6 @@ cd C:\WildID-AI
 - OWLv2 is unvalidated on local night/IR footage and can false-positive.
 - No behaviour or risk prediction. Alert thresholds in `config.py` are unused demo values.
 - Camera coordinates and identities are sensitive; `data/`, `models/` and `database/*.db` are gitignored. Keep them private.
+=======
+# WILDID-AI
+>>>>>>> 4a6885c1b397f3077c0fd6bc7c407f1e247bb842
