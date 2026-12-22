@@ -1,4 +1,6 @@
 """Know whether the monitor process is already running (survives dashboard reloads)."""
+from pathlib import Path
+
 import psutil
 
 import config
@@ -10,7 +12,7 @@ def monitor_pid():
     try:
         pid = int(PIDFILE.read_text().strip())
         proc = psutil.Process(pid)
-        if proc.is_running() and any("monitor.py" in part for part in proc.cmdline()):
+        if proc.is_running() and any(Path(part).name == "monitor.py" for part in proc.cmdline()):
             return pid
     except (OSError, ValueError, psutil.Error):
         pass

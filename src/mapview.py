@@ -11,6 +11,8 @@ from src.geo import haversine_km
 
 LEVEL_COLOR = {"RED": "#ff3b30", "YELLOW": "#f2a93b", "GREEN": "#2f9e5f", None: "#2f9e5f"}
 DARK = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"   # free, no API key
+TERRAIN = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}"
+STATUS_COLOR = {"online": "#2f9e5f", "offline": "#d64545", "unknown": "#8c96a0", "disabled": "#5b6670", None: "#8c96a0"}
 SAT = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
 
 
@@ -60,6 +62,14 @@ def nearest_village(cam, villages):
     return min(vs, key=lambda t: t[0]) if vs else (None, None)
 
 
+def label_of(s):
+    """What to call a sighting: the individual's ID when one is set, else the species (a tiger with no ID is UNIDENTIFIED)."""
+    tid, sp = s.get("tiger_id"), s.get("species") or "Tiger"
+    if tid not in (None, "", "UNKNOWN", "UNIDENTIFIED"):
+        return tid
+    return "UNIDENTIFIED" if sp == "Tiger" else sp
+
+
 def describe(sightings, cameras, villages, now=None):
     """One plain sentence (English + Hindi) about the latest sighting, or None."""
     hot = recent_by_camera(sightings, cameras, now)
@@ -67,7 +77,7 @@ def describe(sightings, cameras, villages, now=None):
         return None
     cam, s = hot[0]
     d, v = nearest_village(cam, villages)
-    who = s.get("tiger_id") or "UNIDENTIFIED"
+    who = label_of(s)
     when = (s.get("timestamp") or "")[11:16]
     place = cam.get("name") or cam["camera_id"]
     if v is None:
@@ -96,16 +106,37 @@ def view_for(points, pad_km=0.0, width_px=420):
     return ((lat0 + lat1) / 2, (lon0 + lon1) / 2), zoom
 
 
-def build_map(cameras, villages, sightings, red_km=2.0, yellow_km=5.0, now=None):
+def build_map(cameras, villages, sightings, red_km=2.0, yellow_km=5.0, now=None, hours=24, show_coords=False,
+              default_layer="Street", activity=False, show_villages=True,
+              camera_labels=False, sighting_markers=False):
+    """activity: size a circle per camera by how many records it has."""
     now = now or datetime.now().astimezone()
     cams = [c for c in cameras if c.get("latitude") is not None]
-    vills = [v for v in villages if v.get("latitude") is not None]
+    vills = [v for v in villages if v.get("latitude") is not None] if show_villages else []
     pts = [(c["latitude"], c["longitude"]) for c in cams] + [(v["latitude"], v["longitude"]) for v in vills]
-    center, zoom = view_for(pts, pad_km=red_km if vills else 0.5)   # keep the 2 km ring in view; the 5 km ring may extend past the edge
+    pad = red_km if vills else 0.5
+    center, zoom = view_for(pts, pad_km=pad)   # keep the 2 km ring in view; the 5 km ring may extend past the edge
     m = folium.Map(location=center, zoom_start=zoom, tiles=None, control_scale=True)
-    folium.TileLayer("OpenStreetMap", name="Street", show=True).add_to(m)
-    folium.TileLayer(SAT, attr="Esri World Imagery", name="Satellite", show=False).add_to(m)
-    folium.TileLayer(DARK, attr="Esri Dark Gray Canvas", name="Dark", show=False).add_to(m)
+    folium.TileLayer("OpenStreetMap", name="Street", show=default_layer == "Street").add_to(m)
+    folium.TileLayer(SAT, attr="Esri World Imagery", name="Satellite", show=default_layer == "Satellite").add_to(m)
+    folium.TileLayer(TERRAIN, attr="Esri World Topo Map", name="Terrain", show=default_layer == "Terrain").add_to(m)
+    folium.TileLayer(DARK, attr="Esri Dark Gray Canvas", name="Dark", show=default_layer == "Dark").add_to(m)
+
+    if activity:   # one circle per camera, area grows with the number of records (like a heat-bubble layer)
+        by_cam = {}
+        for s_ in sightings:
+            by_cam.setdefault(s_.get("camera_id"), []).append(s_)
+        for c in cams:
+            ss = by_cam.get(c["camera_id"], [])
+            if not ss:
+                continue
+            kinds = {}
+            for s_ in ss:
+                k = s_.get("species") or "Unknown"
+                kinds[k] = kinds.get(k, 0) + 1
+            tip = f"{html.escape(c.get('name') or c['camera_id'])}: {len(ss)} record(s) - " + ", ".join(f"{html.escape(k)} {n}" for k, n in sorted(kinds.items(), key=lambda t: -t[1]))
+            folium.CircleMarker([c["latitude"], c["longitude"]], radius=9 + 5 * math.sqrt(len(ss)), color="#d9ffe6", weight=2, fill=True,
+                                fill_color="#7ee0a0", fill_opacity=0.55, tooltip=tip).add_to(m)
 
     for v in vills:
         ll = [v["latitude"], v["longitude"]]
@@ -114,26 +145,36 @@ def build_map(cameras, villages, sightings, red_km=2.0, yellow_km=5.0, now=None)
         folium.Marker(ll, icon=folium.Icon(color="blue", icon="home", prefix="fa"), tooltip=f"Village: {html.escape(v['name'])}").add_to(m)
         _label(m, ll, f"{html.escape(v['name'])}", 8, bg="#1b3a5c", fg="#ffffff")
     for c in cams:
+        st_ = c.get("status") or "unknown"
+        checked = f", checked {c['last_checked'][:16].replace('T', ' ')}" if c.get("last_checked") else ", never checked"
         folium.CircleMarker([c["latitude"], c["longitude"]], radius=6, color="#fff", weight=2, fill=True,
-                            fill_color="#2f9e5f", fill_opacity=1,
-                            tooltip=f"Camera: {html.escape(c.get('name') or c['camera_id'])}").add_to(m)
+                            fill_color=STATUS_COLOR.get(st_, "#8c96a0"), fill_opacity=1,
+                            tooltip=f"Camera: {html.escape(c.get('name') or c['camera_id'])} - {st_}{checked}").add_to(m)
+        if camera_labels and not str(c["camera_id"]).startswith("photo-"):
+            bg = {"online": "#6dff6d", "offline": "#ff8a80", "disabled": "#9aa4ac"}.get(st_, "#d5dbe0")
+            _label(m, [c["latitude"], c["longitude"]], f"<b>{html.escape(c.get('name') or c['camera_id'])}</b><br>status={st_.upper()}", -46, bg=bg)
 
     for s in sightings[:200]:                                 # older sightings (7 days): small faded dots = tiger trail
         c = next((x for x in cams if x["camera_id"] == s.get("camera_id")), None)
         t = _when(s.get("timestamp"))
-        if c and t and timedelta(hours=24) < now - t <= timedelta(days=7):
+        if c and t and timedelta(hours=hours) < now - t <= timedelta(days=max(7, hours / 24)):
             folium.CircleMarker([c["latitude"], c["longitude"]], radius=5, color=LEVEL_COLOR.get(s.get("alert_level")),
                                 fill=True, fill_opacity=0.35, weight=1,
                                 tooltip=f"{s.get('tiger_id')} · {t:%d %b %H:%M}").add_to(m)
 
-    for c, s in recent_by_camera(sightings, cameras, now):    # tigers seen in the last 24 h: big paw markers
+    for c, s in recent_by_camera(sightings, cameras, now, hours):    # recent animals: big paw markers
         color = LEVEL_COLOR.get(s.get("alert_level"))
         d, v = nearest_village(c, vills)
-        who = html.escape(s.get("tiger_id") or "UNIDENTIFIED")
+        species = s.get("species") or "Tiger"
+        who = html.escape(label_of(s))
+        icon = "🐅" if species == "Tiger" else "🐾"
+        status_txt = {"verified": "verified", "rejected": "rejected"}.get(s.get("verification_status"), "automatic, not verified")
+        coords = f"<br>Coordinates: {c['latitude']:.5f}, {c['longitude']:.5f}" if show_coords else ""
         t = _when(s["timestamp"])
-        label = f"🐅 {who}<br>{t:%H:%M} · {d:.1f} km from {html.escape(v['name'])}" if v else f"🐅 {who}<br>{t:%H:%M}"
+        label = f"{icon} {who}<br>{t:%H:%M} · {d:.1f} km from {html.escape(v['name'])}" if v else f"{icon} {who}<br>{t:%H:%M}"
         popup = (f"{_thumb(s.get('image_path'))}<b>{who}</b><br>Camera: {html.escape(c.get('name') or c['camera_id'])}<br>"
-                 f"Seen: {t:%d %b %Y, %H:%M}<br>Alert: {s.get('alert_level') or '-'}" + (f"<br>{d:.1f} km from {html.escape(v['name'])}" if v else ""))
+                 f"Species: {html.escape(species)}<br>Seen: {t:%d %b %Y, %H:%M}<br>Verification: {status_txt}<br>Alert: {s.get('alert_level') or '-'}"
+                 + (f"<br>{d:.1f} km from {html.escape(v['name'])}" if v else "") + coords)
         folium.CircleMarker([c["latitude"], c["longitude"]], radius=26, color=color, weight=2, fill=True, fill_color=color, fill_opacity=0.25).add_to(m)
         folium.Marker([c["latitude"], c["longitude"]], icon=folium.Icon(color="red" if s.get("alert_level") == "RED" else "orange", icon="paw", prefix="fa"),
                       popup=folium.Popup(popup, max_width=260)).add_to(m)
@@ -142,11 +183,51 @@ def build_map(cameras, villages, sightings, red_km=2.0, yellow_km=5.0, now=None)
             folium.PolyLine([[c["latitude"], c["longitude"]], [v["latitude"], v["longitude"]]], color=color, weight=3, dash_array="4 8",
                             tooltip=f"{d:.1f} km").add_to(m)
 
+    if sighting_markers:   # every filtered sighting, clustered; popup = photo, time, species, verification
+        from folium.plugins import MarkerCluster
+        cam_by_id = {c["camera_id"]: c for c in cams}
+        cluster = MarkerCluster(name="Sightings").add_to(m)
+        for s_ in sightings[:400]:
+            c = cam_by_id.get(s_.get("camera_id"))
+            lat, lon = s_.get("latitude"), s_.get("longitude")
+            if (lat is None or lon is None) and c:
+                lat, lon = c["latitude"], c["longitude"]
+            if lat is None or lon is None:
+                continue
+            t = _when(s_.get("timestamp"))
+            species = s_.get("species") or "Unknown"
+            who = html.escape(label_of(s_))
+            ver = {"verified": "verified", "rejected": "rejected"}.get(s_.get("verification_status"), "automatic, not verified")
+            pop = (f"{_thumb(s_.get('image_path'))}<b>{who}</b><br>Species: {html.escape(species)}<br>"
+                   f"Seen: {t:%d %b %Y, %H:%M}<br>" if t else f"{_thumb(s_.get('image_path'))}<b>{who}</b><br>Species: {html.escape(species)}<br>")
+            pop += f"Verification: {ver}<br>Camera: {html.escape((c or {}).get('name') or str(s_.get('camera_id') or '-'))}"
+            if show_coords:
+                pop += f"<br>Coordinates: {lat:.5f}, {lon:.5f}"
+            color = "green" if s_.get("verification_status") == "verified" else "orange"
+            folium.Marker([lat, lon], icon=folium.Icon(color=color, icon="paw", prefix="fa"), popup=folium.Popup(pop, max_width=260),
+                          tooltip=f"{who} · {t:%d %b %H:%M}" if t else who).add_to(cluster)
+
     legend = ("<div style='position:fixed;bottom:24px;left:12px;z-index:9999;background:rgba(15,29,22,.92);color:#e8efea;"
               "padding:10px 14px;border-radius:10px;font:13px sans-serif;line-height:1.6'>"
-              "<b>How to read this map</b><br>🐅 Big marker = tiger seen in last 24 h<br>"
+              "<b>How to read this map</b><br>🐅 Big marker = animal recorded in the selected period<br>"
               "<span style='color:#ff3b30'>●</span> Red ring = within 2 km (danger) &nbsp;<span style='color:#f2a93b'>●</span> dashed = within 5 km<br>"
-              "<span style='color:#2f9e5f'>●</span> Camera &nbsp; 🏠 Village &nbsp; small faded dots = seen earlier this week</div>")
+              "Camera: <span style='color:#2f9e5f'>●</span> online <span style='color:#d64545'>●</span> offline <span style='color:#8c96a0'>●</span> not checked &nbsp; 🏠 Village<br>small faded dots = earlier this week</div>")
     m.get_root().html.add_child(folium.Element(legend))
     folium.LayerControl(collapsed=False).add_to(m)
     return m
+
+
+def to_geojson(sightings, cameras):
+    """FeatureCollection of records that have a real position (sighting lat/lon, else its camera). Nothing is invented."""
+    cam = {c["camera_id"]: c for c in cameras}
+    feats = []
+    for r in sightings:
+        lat, lon = r.get("latitude"), r.get("longitude")
+        c = cam.get(r.get("camera_id"))
+        if (lat is None or lon is None) and c and c.get("latitude") is not None:
+            lat, lon = c["latitude"], c["longitude"]
+        if lat is None or lon is None:
+            continue
+        props = {k: r.get(k) for k in ("id", "timestamp", "species", "tiger_id", "camera_id", "confidence", "verification_status", "alert_level")}
+        feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]}, "properties": props})
+    return {"type": "FeatureCollection", "features": feats}

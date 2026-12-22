@@ -1,5 +1,6 @@
 """Live camera monitoring: detect -> track -> name -> locate -> alert."""
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import numpy as np
 from PIL import Image
 
 import config
+from src import animal_store as store
 from src import profile_db as db
 from src.geo import alert_level, villages_in_range
 from src.registry import add_pending_photo, enroll_new_tiger, log_sighting_to_folder
@@ -65,7 +67,7 @@ class FrameSource:
 
 class StreamAnalyzer:
     def __init__(self, camera, detector, reid, villages, alert_manager, db_path=None,
-                 identity_reliable=None, is_demo=1, min_hits=None, enroll_min_embeds=None, wait_extra=3):
+                 identity_reliable=None, is_demo=1, min_hits=None, enroll_min_embeds=None, wait_extra=3, species=None):
         # Stills from a camera trap are single events: one good photo must be enough (min_hits=1, no waiting).
         self.min_hits = config.ALERT_MIN_HITS if min_hits is None else min_hits
         self.enroll_min = config.AUTO_ENROLL_MIN_EMBEDS if enroll_min_embeds is None else enroll_min_embeds
@@ -75,6 +77,8 @@ class StreamAnalyzer:
         self.reliable = (getattr(reid.embedder, "head", None) is not None) if identity_reliable is None else identity_reliable
         self.tracker = IoUTracker(config.TRACK_IOU_THRESHOLD, config.TRACK_MAX_AGE)
         self.data = {}
+        # species = [(name, query_text)] -> detect every enabled species; None -> tiger-only detector
+        self.species = species
 
     def _best(self, d, n):
         return sorted(d["embs"], key=lambda t: t[0], reverse=True)[:n]
@@ -82,19 +86,23 @@ class StreamAnalyzer:
     def process(self, frame, frame_idx, now=None):
         """Process one BGR frame; returns a list of confirmed-sighting events."""
         now = now or datetime.now().astimezone()
-        dets = self.detector.detect(frame)
+        dets = (self.detector.detect_species(frame, self.species) if self.species is not None
+                else self.detector.detect(frame))
         events, pil = [], None
         for track, det in self.tracker.update(dets, frame_idx):
-            d = self.data.setdefault(track.track_id, {"embs": [], "scores": [], "hits": 0, "done": False})
+            d = self.data.setdefault(track.track_id, {"embs": [], "scores": [], "hits": 0, "done": False,
+                                                              "labels": Counter()})
             if d["done"]:
                 continue
             d["hits"] += 1
             d["scores"].append(det["score"])
+            d["labels"][det.get("label") or "tiger"] += 1
             x1, y1, x2, y2 = det["box"]
             if min(x2 - x1, y2 - y1) >= config.MIN_CROP_SIDE:
                 pil = pil or Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
                 crop = pil.crop((x1, y1, x2, y2))
-                d["embs"].append((det["score"], self.reid.embedder.embed(crop), crop))
+                if (det.get("label") or "tiger").lower() == "tiger":      # stripes are compared for tigers only
+                    d["embs"].append((det["score"], self.reid.embedder.embed(crop), crop))
                 if det["score"] >= d.get("best", (0,))[0]:
                     d["best"] = (det["score"], frame.copy(), list(det["box"]))
                 d["embs"] = self._best(d, config.TRACK_MAX_EMBEDDINGS)
@@ -108,6 +116,12 @@ class StreamAnalyzer:
     def _maybe_confirm(self, tid, d, now):
         if d["hits"] < self.min_hits or float(np.mean(d["scores"])) < config.ALERT_MIN_DET_SCORE:
             return None
+        label = d["labels"].most_common(1)[0][0]
+        if label.lower() != "tiger":
+            if not d.get("best"):
+                return None                                  # no usable picture yet
+            d["done"] = True
+            return self._emit_species(label, d, now)
         if not d["embs"] and d["hits"] < self.min_hits + self.wait_extra:
             return None
         tiger_id, match = "UNIDENTIFIED", None
@@ -128,37 +142,63 @@ class StreamAnalyzer:
         d["done"] = True
         return self._emit(tiger_id, match, d, now)
 
+    def _near(self):
+        near = villages_in_range(self.camera, self.villages, max_km=1e6)[:1]
+        return near, (near[0][1] if near else None)
+
+    def _save(self, species, individual, d, ts, label, similarity=None):
+        """Capture into data/animals/... (image + coordinates) and the sightings table. Returns (image_path, record)."""
+        _, snap, box = d["best"]
+        saved = store.save_capture(species, individual, snap, box, self.camera, ts,
+                                   confidence=float(np.mean(d["scores"])), similarity=similarity, label=label)
+        near, dist = self._near()
+        rule_on = db.species_alert_enabled(species, self.db_path)
+        rec = {"tiger_id": individual, "species": species, "camera_id": self.camera["camera_id"], "timestamp": ts,
+               "image_path": saved["image"], "confidence": float(np.mean(d["scores"])), "similarity": similarity,
+               "latitude": self.camera.get("latitude"), "longitude": self.camera.get("longitude"),
+               "distance_km": dist, "nearest_village": near[0][0]["name"] if near else None,
+               "alert_level": alert_level(dist) if rule_on else None, "source": "live", "is_demo": self.is_demo}
+        db.save_sighting(rec, self.db_path)
+        return saved["image"], rec, rule_on
+
+    def _emit_species(self, species, d, now):
+        """Any non-tiger animal: species-level record in its own folder, alert only if the species rule says so."""
+        ts = now.isoformat()
+        if not d.get("best"):
+            return None
+        image_path, rec, rule_on = self._save(species, None, d, ts, species)
+        ev = {"tiger_id": species, "species": species, "camera": self.camera, "timestamp": ts, "image_path": image_path,
+              "identity_reliable": False, "similarity": None, "confidence": rec["confidence"]}
+        ev["alerts"] = (self.alerts.dispatch(ev, villages_in_range(self.camera, self.villages)) if rule_on else [])
+        return ev
+
     def _emit(self, tiger_id, match, d, now):
         ts = now.isoformat()
-        image_path = None
+        image_path, rec, rule_on = None, None, db.species_alert_enabled("Tiger", self.db_path)
+        sim = match["similarity"] if match else None
         if d.get("best"):
-            _, snap, box = d["best"]
-            cv2.rectangle(snap, (box[0], box[1]), (box[2], box[3]), (0, 0, 255), 3)
-            cv2.putText(snap, tiger_id, (box[0], max(24, box[1] - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
-            out = config.OUTPUT_DIR / "alerts"
-            out.mkdir(parents=True, exist_ok=True)
-            image_path = str(out / f"{now:%Y%m%d_%H%M%S}_{self.camera['camera_id']}_{tiger_id}.jpg")
-            cv2.imwrite(image_path, snap)
-        near = villages_in_range(self.camera, self.villages, max_km=1e6)[:1]
-        dist = near[0][1] if near else None
+            image_path, rec, rule_on = self._save("Tiger", tiger_id, d, ts, tiger_id, sim)
+        else:
+            near, dist = self._near()
+            db.save_sighting({"tiger_id": tiger_id, "species": "Tiger", "camera_id": self.camera["camera_id"], "timestamp": ts,
+                              "confidence": float(np.mean(d["scores"])), "similarity": sim, "distance_km": dist,
+                              "latitude": self.camera.get("latitude"), "longitude": self.camera.get("longitude"),
+                              "nearest_village": near[0][0]["name"] if near else None,
+                              "alert_level": alert_level(dist) if rule_on else None, "source": "live",
+                              "is_demo": self.is_demo}, self.db_path)
         ev = {"tiger_id": tiger_id, "camera": self.camera, "timestamp": ts, "image_path": image_path,
-              "identity_reliable": self.reliable, "similarity": match["similarity"] if match else None,
-              "confidence": float(np.mean(d["scores"]))}
-        db.save_sighting({"tiger_id": tiger_id, "camera_id": self.camera["camera_id"], "timestamp": ts,
-                          "image_path": image_path, "confidence": ev["confidence"], "similarity": ev["similarity"],
-                          "distance_km": dist, "nearest_village": near[0][0]["name"] if near else None,
-                          "alert_level": alert_level(dist), "source": "live", "is_demo": self.is_demo}, self.db_path)
+              "identity_reliable": self.reliable, "similarity": sim, "confidence": float(np.mean(d["scores"]))}
         if tiger_id not in ("UNIDENTIFIED", "UNKNOWN"):
             gdir = self.reid.gallery.gallery_dir
             log_sighting_to_folder(gdir, tiger_id, ev)                  # where/when, in the tiger's own folder
             if d.get("known") and d["embs"]:                            # matched an existing tiger: keep photo for review
                 add_pending_photo(gdir, tiger_id, self._best(d, 1)[0][2], ev)
-        ev["alerts"] = self.alerts.dispatch(ev, villages_in_range(self.camera, self.villages))
+        ev["alerts"] = (self.alerts.dispatch(ev, villages_in_range(self.camera, self.villages)) if rule_on else [])
         return ev
 
 
 def run_monitor(cameras, detector, reid, alert_manager, frame_skip=config.MONITOR_FRAME_SKIP, stop=lambda: False,
-                on_event=print, db_path=None, is_demo=1, idle_sleep=0.2):
+                on_event=print, db_path=None, is_demo=1, idle_sleep=0.2, species=None):
     """Round-robin over cameras that have a `source`. Runs until stop() or all file sources finish."""
     villages = db.list_villages(db_path)
     workers = []
@@ -169,7 +209,7 @@ def run_monitor(cameras, detector, reid, alert_manager, frame_skip=config.MONITO
         still = src.kind == "folder"
         workers.append((StreamAnalyzer(c, detector, reid, villages, alert_manager, db_path, is_demo=is_demo,
                                        min_hits=1 if still else None, enroll_min_embeds=1 if still else None,
-                                       wait_extra=0 if still else 3), src, [0]))
+                                       wait_extra=0 if still else 3, species=species), src, [0]))
     last_housekeeping = 0.0
     try:
         while workers and not stop():

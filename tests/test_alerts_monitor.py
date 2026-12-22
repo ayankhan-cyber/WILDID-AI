@@ -81,7 +81,7 @@ def frame(colour): return np.full((200, 200, 3), colour, np.uint8)
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    for name in ("LOGS_DIR", "OUTPUT_DIR", "CACHE_DIR"):
+    for name in ("LOGS_DIR", "OUTPUT_DIR", "CACHE_DIR", "ANIMALS_DIR"):
         monkeypatch.setattr(config, name, tmp_path / name)
     dbp = tmp_path / "t.db"; db.init_db(dbp)
     reid = TigerReidentifier(gallery_dir=tmp_path / "gal", embedder=ColourEmbedder(), threshold=0.999, margin=0.0)
@@ -354,3 +354,56 @@ def test_geotagged_photo_sighting_shows_on_map(tmp_path):
     assert cams[0]["camera_id"].startswith("photo-") and sights[0]["camera_id"] == cams[0]["camera_id"]
     assert "TGR-007" in build_map(cams, [NEAR], sights).get_root().render()
     assert "TGR-007" in describe(sights, cams, [NEAR])[0]
+
+
+# ---------------------------------------------------------------- live, all species, per-animal folders
+class MultiDetector:
+    """Stands in for the zero-shot detector: returns whatever labels the test wants."""
+    def __init__(self, labels): self.labels = labels
+    def detect_species(self, frame, species, generic=True):
+        return [{"box": [10 + 5 * i, 10, 90 + 5 * i, 190], "score": 0.9, "label": l} for i, l in enumerate(self.labels)]
+
+
+def test_live_all_species_saved_in_own_folders_with_coordinates(env):
+    import json
+    an, reid, dbp = env
+    an.detector, an.species = MultiDetector(["Leopard", "Deer"]), [("Leopard", "a leopard"), ("Deer", "a deer")]
+    events = run(an, (90, 120, 60))
+    assert sorted(e["species"] for e in events) == ["Deer", "Leopard"]       # one per animal, not per frame
+    leo = next(e for e in events if e["species"] == "Leopard")
+    assert len(leo["alerts"]) == 2                                              # leopard rule = alert, villages in range
+    deer = next(e for e in events if e["species"] == "Deer")
+    assert deer["alerts"] == []                                                 # deer rule = no alert
+    for sp in ("Leopard", "Deer"):
+        folder = config.ANIMALS_DIR / sp
+        meta = json.loads(next(folder.glob("*.json")).read_text())
+        assert meta["latitude"] == CAM["latitude"] and meta["longitude"] == CAM["longitude"] and meta["camera_id"] == "C1"
+        assert next(folder.glob("*.jpg")).is_file()
+    rows = {s["species"]: s for s in db.get_recent_sightings(10, dbp)}
+    assert rows["Deer"]["latitude"] == CAM["latitude"] and rows["Leopard"]["alert_level"] == "RED"
+    assert rows["Deer"]["alert_level"] is None and rows["Leopard"]["image_path"].startswith(str(config.ANIMALS_DIR))
+
+
+def test_each_tiger_has_its_own_folder_and_follows_rename_and_merge(env):
+    an, reid, dbp = env
+    run(an, (255, 0, 0)); an.tracker.tracks.clear(); run(an, (0, 255, 0))
+    tig = config.ANIMALS_DIR / "Tiger"
+    assert sorted(d.name for d in tig.iterdir()) == ["TGR-001", "TGR-002"]
+    rename_tiger(reid, "TGR-001", "Raja", dbp)
+    assert (tig / "Raja").is_dir() and not (tig / "TGR-001").exists()
+    paths = [s["image_path"] for s in db.get_recent_sightings(10, dbp) if s["tiger_id"] == "Raja"]
+    assert paths and all(__import__("pathlib").Path(p).is_file() and "Raja" in p for p in paths)
+    from src.registry import merge_tigers
+    merge_tigers(reid, "TGR-002", "Raja", dbp)
+    assert not (tig / "TGR-002").exists() and len(list((tig / "Raja").glob("*.json"))) == 2
+    assert all(__import__("pathlib").Path(s["image_path"]).is_file() for s in db.get_recent_sightings(10, dbp))
+    from src import animal_store as store
+    assert store.list_individuals() == [("Raja", 2)] and len(store.list_captures("Tiger", "Raja")) == 2
+
+
+def test_species_rule_switched_off_means_no_alert_but_still_saved(env):
+    an, reid, dbp = env
+    db.set_species_rule("Leopard", "high", 0, path=dbp)
+    an.detector, an.species = MultiDetector(["Leopard"]), [("Leopard", "a leopard")]
+    events = run(an, (90, 120, 60))
+    assert events[0]["alerts"] == [] and list((config.ANIMALS_DIR / "Leopard").glob("*.json"))

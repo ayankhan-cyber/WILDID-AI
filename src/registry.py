@@ -4,6 +4,7 @@ import shutil
 from datetime import datetime
 
 import config
+from src import animal_store as store
 from src import profile_db as db
 
 
@@ -39,6 +40,10 @@ def rename_tiger(reid, old_id, new_id, db_path=None):
     db.rename_tiger_record(old_id, new_id, db_path)
     if src.exists():
         shutil.move(str(src), str(dst))
+    old_dir = store.folder_for("Tiger", old_id)
+    moved = store.rename_individual(old_id, new_id)          # data/animals/Tiger/<id>/ follows the new name
+    if moved:
+        db.repath_images(old_dir, moved, db_path)
     reid.refresh()
     return new_id
 
@@ -108,5 +113,28 @@ def merge_tigers(reid, src_id, dst_id, db_path=None):
             else:
                 shutil.move(str(item), str(dst / f"{src_id}_{item.name}"))
         shutil.rmtree(src, ignore_errors=True)
+    old_dir, new_dir = store.folder_for("Tiger", src_id), store.folder_for("Tiger", dst_id)
+    if old_dir.is_dir():
+        store.merge_individuals(src_id, dst_id)                  # files get the "<old id>_" prefix
+        db.repath_images(old_dir, new_dir, db_path, tiger_id=src_id, file_prefix=f"{src_id}_")
     db.merge_tiger_records(src_id, dst_id, db_path)
     reid.refresh()
+
+
+def add_reference(reid, tiger_id, crops, is_demo=1, db_path=None):
+    """Photos/videos are only REFERENCE material: save crops of a known tiger into its gallery folder (new or existing id)."""
+    tiger_id = re.sub(r"[^A-Za-z0-9_-]", "_", (tiger_id or "").strip())[:64]
+    if not tiger_id:
+        raise ValueError("Empty tiger name")
+    if not crops:
+        raise ValueError("No tiger crops to save")
+    folder = reid.gallery.gallery_dir / tiger_id
+    folder.mkdir(parents=True, exist_ok=True)
+    start = len(list(folder.glob("ref_*.jpg")))
+    for i, crop in enumerate(crops):
+        crop.convert("RGB").save(folder / f"ref_{start + i:03d}.jpg")
+    if not any(t["tiger_id"] == tiger_id for t in db.list_tigers(db_path)):
+        db.upsert_tiger(tiger_id, description="Enrolled from reference photos/video", is_demo=is_demo,
+                        status="reference-enrolled", first_seen=datetime.now().astimezone().isoformat(), path=db_path)
+    reid.refresh()
+    return tiger_id, len(crops)

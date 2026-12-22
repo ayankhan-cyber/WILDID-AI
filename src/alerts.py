@@ -19,34 +19,52 @@ ADVICE_EN = {"RED": "DANGER: stay indoors, keep children and livestock inside, d
 ADVICE_HI = {"RED": "खतरा: घर के अंदर रहें, बच्चों और पशुओं को अंदर रखें, जंगल के किनारे न जाएं। वन विभाग को सूचित करें।",
              "YELLOW": "सावधानी: जंगल के किनारे और अकेले यात्रा से बचें, खासकर सुबह-शाम और रात में।"}
 FOREST = "Forest Department"
+HI_NAME = {"Tiger": "बाघ", "Leopard": "तेंदुआ", "Lion": "शेर", "Elephant": "हाथी", "Bear": "भालू", "Wild boar": "जंगली सूअर"}
+
+
+def _species(ev):
+    return ev.get("species") or "Tiger"
+
+
+def _hi(ev):
+    return HI_NAME.get(_species(ev), _species(ev))    # unknown species keep their English name rather than a guessed translation
+
+
+def _who(ev, mark):
+    """Individual's ID plus an 'unverified' mark. A species-only label ('Elephant') has no ID to verify."""
+    if ev["tiger_id"] == _species(ev):
+        return ""
+    return ev["tiger_id"] + ("" if ev.get("identity_reliable") else mark)
 
 
 def build_message(ev: dict, village: dict, distance_km: float, level: str) -> str:
-    tiger = ev["tiger_id"] + ("" if ev.get("identity_reliable") else " (identity unverified)")
+    tiger = _who(ev, " (identity unverified)")
+    sp, hi = _species(ev), _hi(ev)
     maps = ""
     cam = ev["camera"]
     if cam.get("latitude") is not None:
         maps = f"\nMap: https://maps.google.com/?q={cam['latitude']:.5f},{cam['longitude']:.5f}"
     when = ev["timestamp"][:16].replace("T", " ")
-    return (f"[{level}] Tiger alert - {village['name']}\n"
-            f"Tiger: {tiger}\nSeen by camera: {cam.get('name') or cam['camera_id']} at {when}\n"
+    return (f"[{level}] {sp} alert - {village['name']}\n"
+            f"{sp}: {tiger or 'seen (individual not identified)'}\nSeen by camera: {cam.get('name') or cam['camera_id']} at {when}\n"
             f"Distance from {village['name']}: {distance_km:.1f} km{maps}\n{ADVICE_EN[level]}\n\n"
-            f"[{level}] बाघ चेतावनी - {village['name']}\nबाघ: {tiger}\nकैमरा: {cam.get('name') or cam['camera_id']}, समय {when}\n"
+            f"[{level}] {hi} चेतावनी - {village['name']}\n{hi}: {tiger or 'देखा गया (व्यक्तिगत पहचान नहीं)'}\nकैमरा: {cam.get('name') or cam['camera_id']}, समय {when}\n"
             f"गाँव से दूरी: {distance_km:.1f} किमी\n{ADVICE_HI[level]}")
 
 
 def build_sms(ev: dict, village_name: str, distance_km: float, level: str) -> str:
     """Compact bilingual text for SMS (long Hindi messages split into many costly segments)."""
-    tiger = ev["tiger_id"] + ("" if ev.get("identity_reliable") else "?")
+    tiger = _who(ev, "?")
     cam = ev["camera"]
     link = f" https://maps.google.com/?q={cam['latitude']:.4f},{cam['longitude']:.4f}" if cam.get("latitude") is not None else ""
     act = "घर के अंदर रहें, बच्चे-पशु अंदर रखें" if level == "RED" else "जंगल किनारे न जाएं"
-    return f"[{level}] बाघ {tiger}, {village_name} से {distance_km:.1f}km. {act}.{link}"
+    return f"[{level}] {_hi(ev)}{(' ' + tiger) if tiger else ''}, {village_name} से {distance_km:.1f}km. {act}.{link}"
 
 
-def build_voice(village_name: str, distance_km: float) -> str:
+def build_voice(village_name: str, distance_km: float, species: str = "Tiger") -> str:
     """Short Hindi text for an automated phone call."""
-    return (f"बाघ चेतावनी। {village_name} से लगभग {distance_km:.1f} किलोमीटर दूर बाघ देखा गया है। "
+    hi = HI_NAME.get(species, species)
+    return (f"{hi} चेतावनी। {village_name} से लगभग {distance_km:.1f} किलोमीटर दूर {hi} देखा गया है। "
             "कृपया घर के अंदर रहें। बच्चों और पशुओं को अंदर रखें। जंगल के किनारे न जाएं।")
 
 
@@ -113,11 +131,11 @@ class WebhookChannel:
 
 
 class AlertManager:
-    def __init__(self, live=None, channels=None, cooldown_min=config.ALERT_COOLDOWN_MIN, db_path=None,
+    def __init__(self, live=None, channels=None, cooldown_min=None, db_path=None,
                  require_approval=None, forest_contacts=None):
         self.live = (os.getenv("ALERTS_LIVE") == "1") if live is None else live
         self.channels = [c for c in (channels or [TelegramChannel(), TwilioChannel(), WebhookChannel()]) if c.available()]
-        self.cooldown, self.db_path = timedelta(minutes=cooldown_min), db_path
+        self.cooldown, self.db_path = timedelta(minutes=config.ALERT_COOLDOWN_MIN if cooldown_min is None else cooldown_min), db_path
         self.camera_cooldown = timedelta(minutes=config.ALERT_CAMERA_COOLDOWN_MIN)
         self.operator_contacts = os.getenv("OPERATOR_CONTACTS", "")
         self.require_approval = config.ALERT_REQUIRE_APPROVAL if require_approval is None else require_approval
@@ -162,7 +180,7 @@ class AlertManager:
             text = build_message(ev, subject, dist, level)
             if recipient["name"] == FOREST:
                 text = f"[Forest Department copy]\n{text}"
-            voice = build_voice(subject["name"], dist)
+            voice = build_voice(subject["name"], dist, _species(ev))
             short = build_sms(ev, subject["name"], dist, level)
             if self.require_approval:
                 status, sent = "pending", []
@@ -216,11 +234,15 @@ class AlertManager:
             return {"name": FOREST, "contact": self.forest_contacts}
         return next((v for v in db.list_villages(self.db_path) if v["name"] == name), {"name": name, "contact": None})
 
-    def approve(self, alert_id, now=None) -> dict:
+    def retry(self, alert_id) -> dict:
+        """Re-send an alert whose delivery failed."""
+        return self.approve(alert_id, allow_failed=True)
+
+    def approve(self, alert_id, now=None, allow_failed=False) -> dict:
         """Send a pending alert (person pressed 'Approve & send')."""
         row = db.get_alert(alert_id, self.db_path)
-        if not row or row["status"] != "pending":
-            raise ValueError("Alert is not pending")
+        if not row or row["status"] not in (("pending", "failed") if allow_failed else ("pending",)):
+            raise ValueError("Alert is not pending" if not allow_failed else "Only failed alerts can be retried")
         now = now or datetime.now().astimezone()
         if now - datetime.fromisoformat(row["timestamp"]) >= timedelta(minutes=config.ALERT_PENDING_EXPIRE_MIN):
             db.set_alert_result(alert_id, "expired", "", 0, int(not self.live), self.db_path)
@@ -234,3 +256,23 @@ class AlertManager:
 
     def reject(self, alert_id):
         db.set_alert_result(alert_id, "rejected", "", 0, int(not self.live), self.db_path)
+
+
+def events_for_sightings(sightings, camera, timestamp, image_path=None, db_path=None):
+    """One alert event per species whose rule says 'alert' and whose sighting is inside an alert radius.
+
+    Species with the rule switched off (deer, birds ...) never produce an event, however close they are.
+    """
+    best = {}
+    for r in sightings:
+        sp = r.get("species") or "Tiger"
+        if r.get("alert_level") not in ("RED", "YELLOW") or not db.species_alert_enabled(sp, db_path):
+            continue
+        if sp not in best or (r.get("confidence") or 0) > (best[sp].get("confidence") or 0):
+            best[sp] = r
+    events = []
+    for sp, r in best.items():
+        label = r.get("tiger_id") or sp
+        events.append({"tiger_id": label, "species": sp, "camera": camera, "timestamp": timestamp,
+                       "image_path": image_path, "identity_reliable": False})
+    return events

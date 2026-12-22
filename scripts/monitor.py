@@ -41,8 +41,10 @@ def main():
         print(f"[{ev['timestamp'][:19]}] {ev['tiger_id']} @ {ev['camera']['camera_id']} "
               f"alerts: {[(r['village'], r['level']) for r in ev['alerts']]}")
     try:
+        species = [(sp["common_name"], sp["query_text"] or f"a {sp['common_name'].lower()}") for sp in db.list_species(enabled_only=True)]
+        print(f"Looking for: {', '.join(n for n, _ in species)} (+ unknown animals). Captures go to data/animals/<species>/")
         run_monitor(cams, TigerDetector(), TigerReidentifier(), am, a.frame_skip, on_event=show,
-                    is_demo=0 if a.real_data else 1)
+                    is_demo=0 if a.real_data else 1, species=species)
     except KeyboardInterrupt:
         print("stopped")
 

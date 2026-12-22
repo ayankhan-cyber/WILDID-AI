@@ -7,6 +7,7 @@ DATA_DIR = BASE_DIR / "data"
 DATABASE_DIR = BASE_DIR / "database"
 LOGS_DIR = BASE_DIR / "logs"
 MODELS_DIR = BASE_DIR / "models"
+ANIMALS_DIR = DATA_DIR / "animals"          # data/animals/<Species>/ and data/animals/Tiger/<tiger-id>/ (live captures)
 GALLERY_DIR = DATA_DIR / "gallery"          # data/gallery/<tiger-id>/*.jpg
 CACHE_DIR = DATA_DIR / "cache"
 OUTPUT_DIR = DATA_DIR / "outputs"
