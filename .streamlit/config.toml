@@ -1,0 +1,13 @@
+[theme]
+base = "dark"
+primaryColor = "#2f9e5f"
+backgroundColor = "#0b1410"
+secondaryBackgroundColor = "#16211b"
+textColor = "#e8efea"
+font = "sans serif"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+address = "127.0.0.1"   # only this computer; remove this line (and set WILDID_PASSWORD) to open it on your network

@@ -1,5 +1,12 @@
+numpy
+pandas
+Pillow
 opencv-python
 streamlit
 folium
 streamlit-folium
-pandas
+torch
+torchvision
+transformers
+pytest
+psutil
