@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 from datetime import datetime
+from pathlib import Path
 
 import cv2
 
@@ -60,6 +61,21 @@ def save_capture(species, individual, frame_bgr, box, camera, timestamp, confide
            "confidence": confidence, "similarity": similarity, "image": img.name, "crop": crop.name}
     meta.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
     return {"image": str(img), "crop": str(crop), "meta": str(meta), "folder": str(folder)}
+
+
+def annotate_meta(meta_path, rec):
+    """Add detection id, GPS status, model and report summary to the capture's json file (next to its image)."""
+    try:
+        path = Path(meta_path)
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        for k in ("detection_uid", "gps_status", "gps_source", "gps_accuracy_m", "model_name", "model_version", "verification_status"):
+            if rec.get(k) is not None:
+                meta[k] = rec[k]
+        if rec.get("report_json"):
+            meta["report"] = json.loads(rec["report_json"])
+        path.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    except (OSError, ValueError):
+        pass                                   # the database row is the record of truth; a sidecar failure must not lose it
 
 
 def list_species():

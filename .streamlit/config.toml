@@ -1,10 +1,30 @@
 [theme]
 base = "dark"
-primaryColor = "#14b8a6"
-backgroundColor = "#050b14"
-secondaryBackgroundColor = "#0b1524"
-textColor = "#e6edf3"
-font = "sans serif"
+primaryColor = "#c2590e"
+backgroundColor = "#07150f"
+secondaryBackgroundColor = "#10271f"
+textColor = "#eef3ea"
+linkColor = "#f6a65f"
+borderColor = "#28483e"
+font = "Barlow, sans-serif:https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&display=swap"
+headingFont = "'Barlow Condensed', sans-serif:https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&display=swap"
+headingFontSizes = ["52px", "34px", "27px", "22px", "18px", "16px"]
+headingFontWeights = [700, 700, 700, 600, 600, 600]
+baseRadius = "10px"
+showWidgetBorder = true
+paddingTop = "0.5rem"
+chartCategoricalColors = ["#d9762b", "#2f8fc4", "#4fa03f", "#a86fd0", "#b98a1e", "#d2588a"]
+dataframeHeaderBackgroundColor = "#143029"
+dataframeBorderColor = "#28483e"
+
+[theme.sidebar]
+backgroundColor = "#07150f"
+secondaryBackgroundColor = "#143029"
+textColor = "#eef3ea"
+borderColor = "#1c382f"
+
+[client]
+toolbarMode = "viewer"        # no Deploy button or developer menu on top of the pictures
 
 [browser]
 gatherUsageStats = false

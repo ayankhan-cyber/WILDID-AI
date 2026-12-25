@@ -8,7 +8,7 @@ from src import ui
 from src.intel import species_profile
 
 ui.page_setup()
-ui.header("Animal Profiles", "What is known about each species, taken only from recorded data.")
+ui.header("Animal Profiles", "What is known about each species, taken only from recorded data.", "owl")
 
 IMG = (".jpg", ".jpeg", ".png", ".webp")
 species, sightings, cams = db.list_species(), db.search_sightings(limit=100000), db.list_cameras()
@@ -58,16 +58,20 @@ if pick:
     else:
         c1, c2 = st.columns(2)
         with c1, st.container(border=True):
-            ui.section("🕒", "Time of day")
-            st.bar_chart(pd.DataFrame({"records": p["by_hour"]}, index=[f"{h:02d}" for h in range(24)]), color="#14b8a6")
+            ui.section("schedule", "Time of day")
+            st.bar_chart(pd.DataFrame({"records": p["by_hour"]}, index=[f"{h:02d}" for h in range(24)]), color="#d9762b", height=230,
+                         alt=f"Records of {pick} per hour of the day, most at {max(range(24), key=lambda h: p['by_hour'][h]):02d} o'clock")
             st.caption("Local hour of each recorded detection. Cameras that only run at night will show a night pattern whatever the animal does.")
         with c2, st.container(border=True):
-            ui.section("📍", "Where it was recorded")
-            st.bar_chart(pd.Series(p["by_camera"], name="records"), color="#3b82f6")
+            ui.section("location_on", "Where it was recorded")
+            places = sorted(p["by_camera"].items(), key=lambda t: -t[1])
+            ui.bars([k for k, _ in places], [v for _, v in places], horizontal=True, alt=f"Records of {pick} per camera, most at {places[0][0]}" if places else "No camera records")
         photos = [s["image_path"] for s in sightings if (s["species"] or "Unknown") == pick and s.get("image_path")
                   and Path(s["image_path"]).suffix.lower() in IMG and Path(s["image_path"]).exists()][:8]
         if photos:
-            st.image(photos, width=150)
+            grid = st.grid("auto", min_column_width=200)
+            for ph in photos:
+                grid.image(ui.close_up(ph), width="stretch", alt=f"{pick} recorded by a camera")
         if p["individuals"]:
             st.write("Named individuals seen: " + ", ".join(p["individuals"]))
 

@@ -10,7 +10,7 @@ from src.alerts import AlertManager, build_message
 from src.geo import villages_in_range
 
 ui.page_setup()
-ui.header("Alert Center", "Nothing leaves the system without a person pressing Approve. Test mode never sends real messages.")
+ui.header("Alert Center", "Nothing leaves the system without a person pressing Approve. Test mode never sends real messages.", "village")
 
 am = AlertManager()
 chans = ", ".join(c.name for c in am.channels) or "none configured"
@@ -18,8 +18,8 @@ if am.live:
     (st.error if am.channels else st.warning)(
         f"Alerts are LIVE (channels: {chans}). Real messages go to villages." if am.channels else "ALERTS_LIVE=1 but no channel is configured.")
 else:
-    st.info(f"DRY-RUN: alerts are logged but nothing is sent. Channels configured: {chans}. "
-            "To send for real set ALERTS_LIVE=1 and the channel credentials as environment variables, then restart.")
+    st.caption(f":material/science: **Test mode (dry run):** alerts are logged but nothing is sent. Channels configured: {chans}. "
+               "To send for real set ALERTS_LIVE=1 and the channel credentials as environment variables, then restart.")
 
 t_pend, t_hist, t_rules, t_vill = st.tabs(["Pending approval", "History & delivery", "Species rules", "Villages & contacts"])
 

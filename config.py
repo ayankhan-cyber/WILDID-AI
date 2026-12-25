@@ -2,12 +2,15 @@ import os
 from pathlib import Path
 
 # ---- Project directories ----
-BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-DATABASE_DIR = BASE_DIR / "database"
-LOGS_DIR = BASE_DIR / "logs"
-MODELS_DIR = BASE_DIR / "models"
-ANIMALS_DIR = DATA_DIR / "animals"          # data/animals/<Species>/ and data/animals/Tiger/<tiger-id>/ (live captures)
+BASE_DIR = Path(__file__).resolve().parent                 # program files
+# User data (database, detections, logs, downloaded models) lives in HOME_DIR. When developing it is the project folder; the
+# installed app sets WILDID_HOME (e.g. %LOCALAPPDATA%\\Wild ID AI) so updates and uninstalls never touch wildlife records.
+HOME_DIR = Path(os.getenv("WILDID_HOME") or BASE_DIR)
+DATA_DIR = HOME_DIR / "data"
+DATABASE_DIR = HOME_DIR / "database"
+LOGS_DIR = HOME_DIR / "logs"
+MODELS_DIR = HOME_DIR / "models"
+ANIMALS_DIR = Path(os.getenv("WILDID_ANIMALS") or DATA_DIR / "animals")          # data/animals/<Species>/ and data/animals/Tiger/<tiger-id>/ (live captures)
 GALLERY_DIR = DATA_DIR / "gallery"          # data/gallery/<tiger-id>/*.jpg
 CACHE_DIR = DATA_DIR / "cache"
 OUTPUT_DIR = DATA_DIR / "outputs"
@@ -59,3 +62,48 @@ ALERT_CAMERA_COOLDOWN_MIN = 10      # one alert per camera+village in this windo
 # Webhook (SMS/WhatsApp gateway etc.): ALERT_WEBHOOK_URL
 
 DEMO_MODE = True
+
+# ---- Live streaming (MediaMTX media server + ffmpeg publishers) ----
+TOOLS_DIR = BASE_DIR / "tools"
+MEDIAMTX_DIR = TOOLS_DIR / "mediamtx"
+STREAM_RTSP_PORT = 8554          # publishers and the analysis worker connect here
+STREAM_HLS_PORT = 8888           # HLS (a few seconds delay, plays on every phone)
+STREAM_WEBRTC_PORT = 8889        # WebRTC (about 0.5 s delay)
+STREAM_API_PORT = 9997           # MediaMTX control API (loopback only)
+STREAM_STATE_FILE = CACHE_DIR / "stream_state.json"   # written by scripts/stream_service.py
+STREAM_RESTART_BACKOFF = (2, 5, 10, 30, 60)           # seconds between restarts of a failed publisher
+
+# ---- Real-time detection (stage 2) ----
+YOLO_MODEL = MODELS_DIR / "yolo11s.pt"      # COCO detector used as a fast "is there an animal?" gate
+GATE_IMGSZ = 1280                           # YOLO input size; 640 misses small/distant animals in 1080p video
+GATE_CONF = 0.20                            # low on purpose: the species step decides what the animal is
+SPECIES_MIN_SCORE = 0.40                    # below this the species is NOT trusted -> "Unknown Animal"
+UNKNOWN_CONFIRM_SCORE = 0.10                # a box needs at least this score on the generic "an animal" query to count as Unknown Animal
+LIVE_ANALYSIS_FPS = 4                       # frames analysed per second per camera (video itself stays full rate)
+FULL_SCAN_EVERY_S = 3.0                     # idle safety net: scan the whole frame for species the gate cannot see
+LABEL_REUSE_S = 2.0                         # re-use a box's species for this long before asking the species model again
+EVENT_COOLDOWN_S = 30                       # same species at the same camera within this time = same event (no new record)
+LIVE_API_PORT = 8600                        # overlay + player service (loopback only)
+UNKNOWN_LABEL = "Unknown Animal"
+
+# ---- Detection records (stage 3) ----
+MODEL_NAME = "YOLO11s gate + OWLv2 species"   # stored with every detection
+GPS_MAX_AGE_S = 120                           # a live GPS fix older than this is 'stale' and is not used as the animal's location
+
+# ---- Phone GPS (the phone's own position, read from its camera app) ----
+GPS_POLL_S = 5                                # seconds between location readings while live monitoring runs
+GPS_MIN_MOVE_M = 5                            # store a new point when the phone moved this far...
+GPS_KEEPALIVE_S = 30                          # ...or when the last stored point is this old (must stay below GPS_MAX_AGE_S)
+
+# ---- Animal movements (one video clip per visit) ----
+CLIPS_DIR = DATA_DIR / "clips"                # data/clips/<camera>/<time>.mp4
+CLIP_FPS = 10
+CLIP_MAX_WIDTH = 960
+CLIP_PREROLL_S = 8                            # seconds kept from before the animal was confirmed
+CLIP_MIN_HITS = 3                             # sightings needed (within the pre-roll) before a visit starts: cuts false alarms
+CLIP_END_S = 6                                # no animal for this long = it left (above FULL_SCAN_EVERY_S)
+CLIP_MAX_S = 120                              # a longer visit is saved in parts of this length
+CLIP_MIN_FREE_GB = 5                          # below this much free disk space movements are saved without video
+
+# ---- Look ----
+SCENE_LIGHT = os.getenv("WILDID_LIGHT", "auto")     # light of the painted scenes: auto (follows the clock), dawn, day, dusk or night

@@ -92,7 +92,7 @@ def explorer():
             m.get_root().html.add_child(folium.Element(
                 "<div style='position:fixed;bottom:14px;right:14px;z-index:9999;background:rgba(8,17,31,.92);color:#e6edf3;padding:10px 14px;border-radius:10px;font:13px sans-serif;line-height:1.7'>"
                 f"<b>Site type</b><br><span style='color:{BLUE}'>●</span> Group A &nbsp;<span style='color:{ORANGE}'>●</span> Group B &nbsp;<span style='color:{GREY}'>●</span> other"
-                f"<br><span style='color:#9fb3c8;font-size:11px'>Circle size = species {'richness' if view == 'Richness' else 'detections'}</span></div>"))
+                f"<br><span style='color:#b4c6ba;font-size:11px'>Circle size = species {'richness' if view == 'Richness' else 'detections'}</span></div>"))
             st_folium(m, height=380, width="stretch", returned_objects=[], key="explorer_map", center=tuple(m.location), zoom=m.options["zoom"])
 
 

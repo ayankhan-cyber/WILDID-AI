@@ -9,6 +9,8 @@ SIGHTING_FIELDS = {
     "tiger_id", "camera_id", "timestamp", "image_path", "behaviour_label", "distance_km",
     "nearest_village", "alert_level", "alert_reason", "confidence", "similarity", "source", "is_demo",
     "latitude", "longitude", "species", "verification_status",
+    "detection_uid", "camera_name", "model_name", "model_version", "gps_status", "gps_source", "gps_accuracy_m", "gps_time",
+    "report_json",
 }
 
 DEFAULT_SPECIES = [
@@ -73,6 +75,20 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'viewer',
     active INTEGER DEFAULT 1, created TEXT
 );
+CREATE TABLE IF NOT EXISTS species_aliases (
+    alias TEXT PRIMARY KEY, species_id INTEGER NOT NULL, source TEXT
+);
+CREATE TABLE IF NOT EXISTS gps_fixes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT NOT NULL, latitude REAL NOT NULL, longitude REAL NOT NULL,
+    accuracy_m REAL, source TEXT NOT NULL, timestamp TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gps_camera_time ON gps_fixes (camera_id, timestamp);
+CREATE TABLE IF NOT EXISTS movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT NOT NULL, camera_name TEXT, species TEXT, started TEXT NOT NULL,
+    ended TEXT NOT NULL, animals INTEGER, direction TEXT, path_json TEXT, clip_path TEXT, latitude REAL, longitude REAL,
+    gps_status TEXT, gps_accuracy_m REAL, end_latitude REAL, end_longitude REAL, is_demo INTEGER DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_movements_started ON movements (started);
 CREATE TABLE IF NOT EXISTS alerts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, tiger_id TEXT, camera_id TEXT,
     village TEXT, distance_km REAL, level TEXT, message TEXT, channels TEXT, delivered INTEGER DEFAULT 0,
@@ -94,17 +110,26 @@ def init_db(path=None):
     with closing(get_connection(path)) as con, con:
         con.executescript(SCHEMA)
         for table, cols in {"sightings": (("similarity", "REAL"), ("source", "TEXT"), ("latitude", "REAL"), ("longitude", "REAL"),
-                                          ("species", "TEXT"), ("verification_status", "TEXT DEFAULT 'unverified'")),
+                                          ("species", "TEXT"), ("verification_status", "TEXT DEFAULT 'unverified'"),
+                                          ("detection_uid", "TEXT"), ("camera_name", "TEXT"), ("model_name", "TEXT"),
+                                          ("model_version", "TEXT"), ("gps_status", "TEXT"), ("gps_source", "TEXT"),
+                                          ("gps_accuracy_m", "REAL"), ("gps_time", "TEXT"), ("report_json", "TEXT")),
                             "villages": (("contact", "TEXT"),),
                             "cameras": (("source", "TEXT"), ("camera_type", "TEXT"), ("installed_on", "TEXT"),
                                         ("status", "TEXT"), ("last_checked", "TEXT"), ("last_capture", "TEXT"), ("battery_pct", "REAL")),
                             "tigers": (("status", "TEXT DEFAULT 'unverified'"), ("first_seen", "TEXT"), ("species", "TEXT DEFAULT 'Tiger'")),
-                            "species": (("iucn_status", "TEXT"), ("danger_level", "TEXT"), ("alert_enabled", "INTEGER DEFAULT 0"), ("notes", "TEXT")),
+                            "species": (("iucn_status", "TEXT"), ("danger_level", "TEXT"), ("alert_enabled", "INTEGER DEFAULT 0"), ("notes", "TEXT"),
+                                        ("class_name", "TEXT"), ("order_name", "TEXT"), ("family", "TEXT"), ("genus", "TEXT"),
+                                        ("habitat", "TEXT"), ("description", "TEXT"), ("reference_photo", "TEXT"),
+                                        ("taxon_key", "INTEGER"), ("info_source", "TEXT"), ("enriched_at", "TEXT"),
+                                        ("origin", "TEXT DEFAULT 'built-in'")),
                             "alerts": (("status", "TEXT DEFAULT 'sent'"), ("short_message", "TEXT"))}.items():
             existing = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
             for col, typ in cols:
                 if col not in existing:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        _backfill_detection_fields(con)
+        con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sightings_uid ON sightings (detection_uid)")
         # every sighting recorded so far came from the tiger-only detector
         con.execute("UPDATE sightings SET species='Tiger' WHERE species IS NULL")
         con.executemany("INSERT OR IGNORE INTO species (common_name, scientific_name, category, query_text, reid_supported) VALUES (?,?,?,?,?)",
@@ -112,13 +137,120 @@ def init_db(path=None):
         for name, (iucn, danger, alert) in SPECIES_DEFAULTS.items():      # only fill blanks: never overwrite an operator's edit
             con.execute("UPDATE species SET iucn_status=COALESCE(iucn_status, ?), danger_level=?, alert_enabled=? "
                         "WHERE common_name=? AND danger_level IS NULL", (iucn, danger, alert, name))
+        _seed_aliases(con)                                   # after the default species exist
+
+
+# Other names people and models use for a species already in the library -> the canonical common name (so one folder per species)
+DEFAULT_ALIASES = {
+    "Tiger": ["bengal tiger", "royal bengal tiger", "indian tiger", "siberian tiger", "amur tiger", "panthera tigris", "panthera tigris tigris"],
+    "Leopard": ["panther", "indian leopard", "african leopard", "panthera pardus", "black panther"],
+    "Lion": ["african lion", "asiatic lion", "panthera leo"],
+    "Elephant": ["asian elephant", "indian elephant", "elephas maximus"],
+    "Wild boar": ["wild pig", "boar", "eurasian wild pig", "wild hog", "sus scrofa", "indian boar"],
+    "Bear": ["sloth bear", "brown bear", "black bear", "asiatic black bear", "ursidae"],
+    "Deer": ["cervidae"],
+    "Dog": ["domestic dog", "canis lupus familiaris", "canis familiaris", "stray dog"],
+    "Cat": ["domestic cat", "house cat", "felis catus", "felis silvestris catus"],
+    "Monkey": ["macaque", "rhesus macaque", "langur", "cercopithecidae"],
+    "Bird": ["aves"], "Reptile": ["reptilia"],
+}
+
+
+def _norm_alias(text):
+    import re
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").casefold()).strip()
+
+
+def _seed_aliases(con):
+    """Make sure every built-in species and its alternative names resolve to one canonical entry (never overwrites)."""
+    for r in con.execute("SELECT species_id, common_name, scientific_name FROM species").fetchall():
+        for a in (r["common_name"], r["scientific_name"], *DEFAULT_ALIASES.get(r["common_name"], ())):
+            if a:
+                con.execute("INSERT OR IGNORE INTO species_aliases (alias, species_id, source) VALUES (?,?, 'built-in')",
+                            (_norm_alias(a), r["species_id"]))
+
+
+def _backfill_detection_fields(con):
+    """Give records made before these fields existed an ID and an honest GPS status. Never overwrites existing values."""
+    import uuid
+    for r in con.execute("SELECT id FROM sightings WHERE detection_uid IS NULL").fetchall():
+        con.execute("UPDATE sightings SET detection_uid=? WHERE id=?", (uuid.uuid4().hex, r["id"]))
+    # old rows carry coordinates from the camera record or a photo, but nobody recorded which: say so instead of guessing
+    con.execute("UPDATE sightings SET gps_status='recorded', gps_source='legacy (source not recorded)' "
+                "WHERE gps_status IS NULL AND latitude IS NOT NULL AND longitude IS NOT NULL")
+    con.execute("UPDATE sightings SET gps_status='unavailable' WHERE gps_status IS NULL")
+    con.execute("UPDATE sightings SET camera_name=(SELECT name FROM cameras c WHERE c.camera_id=sightings.camera_id) "
+                "WHERE camera_name IS NULL AND camera_id IS NOT NULL")
+
+
+def record_gps_fix(camera_id, latitude, longitude, accuracy_m=None, source="phone-browser", timestamp=None, path=None):
+    """Store a real position reading reported by a phone / GPS module. Rejects impossible coordinates."""
+    if not (-90 <= float(latitude) <= 90 and -180 <= float(longitude) <= 180):
+        raise ValueError("Latitude/longitude out of range")
+    if float(latitude) == 0 and float(longitude) == 0:
+        raise ValueError("0,0 is not a real position (usually a GPS error)")
+    ts = timestamp or datetime.now().astimezone().isoformat()
+    with closing(get_connection(path)) as con, con:
+        con.execute("INSERT INTO gps_fixes (camera_id, latitude, longitude, accuracy_m, source, timestamp) VALUES (?,?,?,?,?,?)",
+                    (camera_id, float(latitude), float(longitude), accuracy_m, source, ts))
+
+
+def place_waiting_records(camera_id, fix, source, max_age_s, path=None):
+    """A phone's GPS often needs a minute to find itself. Records made while it had no position get this first reading, if they are
+    at most max_age_s older than it. Only empty positions are filled, never changed. Returns how many sightings were placed."""
+    at, n = datetime.fromisoformat(fix["timestamp"]), 0
+    with closing(get_connection(path)) as con, con:
+        for table, col in (("sightings", "timestamp"), ("movements", "started")):
+            for r in con.execute(f"SELECT id, {col} AS t FROM {table} WHERE camera_id=? AND latitude IS NULL AND "
+                                 "gps_status IN ('unavailable', 'stale') ORDER BY id DESC LIMIT 200", (camera_id,)).fetchall():
+                try:
+                    wait = (at - datetime.fromisoformat(r["t"])).total_seconds()
+                except (TypeError, ValueError):
+                    continue
+                if not 0 <= wait <= max_age_s:
+                    continue
+                vals = {"latitude": fix["latitude"], "longitude": fix["longitude"], "gps_status": "live", "gps_accuracy_m": fix["accuracy_m"]}
+                if table == "sightings":
+                    vals.update(gps_source=f"{source} (received {wait:.0f} s later)", gps_time=fix["timestamp"])
+                    n += 1
+                con.execute(f"UPDATE {table} SET {', '.join(k + '=?' for k in vals)} WHERE id=?", (*vals.values(), r["id"]))
+    return n
+
+
+def latest_gps_fix(camera_id, path=None):
+    rows = _rows("SELECT * FROM gps_fixes WHERE camera_id=? ORDER BY timestamp DESC, id DESC LIMIT 1", (camera_id,), path)
+    return rows[0] if rows else None
+
+
+def gps_track(since=None, until=None, camera_id=None, limit=20000, path=None):
+    """Stored phone positions, oldest first (the newest `limit` of them)."""
+    where, args = ["1=1"], []
+    for cond, val in (("camera_id = ?", camera_id), ("timestamp >= ?", since), ("timestamp <= ?", until)):
+        if val:
+            where.append(cond); args.append(val)
+    return _rows(f"SELECT * FROM gps_fixes WHERE {' AND '.join(where)} ORDER BY timestamp DESC, id DESC LIMIT ?", (*args, int(limit)), path)[::-1]
+
+
+MOVEMENT_FIELDS = ("camera_id", "camera_name", "species", "started", "ended", "animals", "direction", "path_json", "clip_path",
+                   "latitude", "longitude", "gps_status", "gps_accuracy_m", "end_latitude", "end_longitude", "is_demo")
+
+
+def save_movement(record, path=None):
+    with closing(get_connection(path)) as con, con:
+        return con.execute(f"INSERT INTO movements ({', '.join(MOVEMENT_FIELDS)}) VALUES ({', '.join('?' for _ in MOVEMENT_FIELDS)})",
+                           [record.get(k) for k in MOVEMENT_FIELDS]).lastrowid
+
+
+def list_movements(limit=200, path=None):
+    return _rows("SELECT * FROM movements ORDER BY started DESC, id DESC LIMIT ?", (int(limit),), path)
 
 
 def save_sighting(record: dict, path=None) -> int:
     if not record.get("timestamp"):
         raise ValueError("Missing required field: timestamp")
     clean = {k: v for k, v in record.items() if k in SIGHTING_FIELDS}
-    clean.setdefault("species", "Tiger")            # only the tiger detector exists so far (Phase 5 adds other species)
+    clean.setdefault("species", "Tiger")
+    clean.setdefault("detection_uid", __import__("uuid").uuid4().hex)
     cols = list(clean)
     with closing(get_connection(path)) as con, con:
         cur = con.execute(
@@ -151,6 +283,12 @@ def upsert_camera(camera_id, name, latitude, longitude, is_demo=1, source=None, 
                     "camera_type=COALESCE(excluded.camera_type, cameras.camera_type), "
                     "installed_on=COALESCE(excluded.installed_on, cameras.installed_on), battery_pct=COALESCE(excluded.battery_pct, cameras.battery_pct)",
                     (camera_id, name, latitude, longitude, is_demo, source, camera_type, installed_on, battery_pct))
+
+
+def set_camera_source(camera_id, source, path=None):
+    """New address for an existing camera (a phone gets another one on every Wi-Fi). Its status is unknown until checked."""
+    with closing(get_connection(path)) as con, con:
+        con.execute("UPDATE cameras SET source=?, status='unknown' WHERE camera_id=?", (source, camera_id))
 
 
 def list_cameras(path=None) -> list[dict]:

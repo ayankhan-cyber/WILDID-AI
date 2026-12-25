@@ -14,5 +14,8 @@ foreach ($d in "data\gallery","data\videos","data\reid_train","data\reid_eval","
 & $py -m src.profile_db
 # Pre-download model weights so the first app run is fast
 & $py -c "from transformers import Owlv2Processor, Owlv2ForObjectDetection, AutoImageProcessor, AutoModel; import config; Owlv2Processor.from_pretrained(config.DETECTOR_MODEL_ID); Owlv2ForObjectDetection.from_pretrained(config.DETECTOR_MODEL_ID); AutoImageProcessor.from_pretrained(config.REID_BACKBONE_ID); AutoModel.from_pretrained(config.REID_BACKBONE_ID); print('weights cached')"
+# Live streaming (MediaMTX + ffmpeg) and the YOLO animal-gate weights
+.\setup_streaming.ps1
+& $py -c "from src.gate import ensure_yolo_weights; print('YOLO weights:', ensure_yolo_weights())"
 & $py -m pytest -q
 Write-Host "Done. Start the app with: .\run.ps1"

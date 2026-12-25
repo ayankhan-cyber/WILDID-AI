@@ -10,7 +10,7 @@ from src import ui
 from src.intel import aware
 
 ui.page_setup()
-ui.header("Previous Data", "Every live capture, filed by animal: one folder per species, and inside Tiger one folder per tiger.")
+ui.header("Previous Data", "Every live capture, filed by animal: one folder per species, and inside Tiger one folder per tiger.", "prints")
 
 folders = store.list_species()
 if not folders:
@@ -20,7 +20,7 @@ if not folders:
 can_xy = ui.allowed("view_coordinates")
 left, right = st.columns([1, 3])
 with left:
-    ui.section("📁", "Animal folders")
+    ui.section("folder", "Animal folders")
     pick = st.radio("Species", [f"{n}  ({c})" for n, c in folders], label_visibility="collapsed")
 species = pick.rsplit("  (", 1)[0]
 with right:
@@ -32,7 +32,7 @@ with right:
         individual = None if sel == "All tigers" else sel.rsplit("  (", 1)[0]
     items = store.list_captures(species, individual)
     title = f"{species}" + (f" / {individual}" if individual else "")
-    ui.section("🗂️", f"{title}: {len(items)} capture(s)")
+    ui.section("photo_library", f"{title}: {len(items)} capture(s)")
     if not items:
         st.caption("This folder is empty.")
     else:
@@ -45,9 +45,10 @@ with right:
         cols = st.columns(4)
         for k, i in enumerate(items[:24]):
             with cols[k % 4].container(border=True):
-                if Path(i["path"]).is_file():
-                    st.image(i["path"], width="stretch")
-                st.caption(f"{df.iloc[k]['time']} · {i.get('camera_id')}" + (f"\n📍 {i['latitude']:.4f}, {i['longitude']:.4f}" if can_xy and i.get("latitude") is not None else ""))
+                pic = ui.close_up(i["path"])
+                if pic:
+                    st.image(pic, width="stretch", alt=f"{species} recorded {df.iloc[k]['time']}")
+                st.caption(f"{ui.when(i['timestamp'])}, {i.get('camera_name') or i.get('camera_id')}" + (f"  \n{i['latitude']:.4f}, {i['longitude']:.4f}" if can_xy and i.get("latitude") is not None else ""))
         if len(items) > 24:
             st.caption(f"Showing the newest 24 of {len(items)}. The table below lists all.")
         st.dataframe(df, hide_index=True, width="stretch")

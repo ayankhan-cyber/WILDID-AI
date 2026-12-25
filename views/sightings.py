@@ -8,7 +8,7 @@ from src import ui
 from src.intel import aware
 
 ui.page_setup()
-ui.header("Sightings & History", "Every stored detection, searchable and exportable.")
+ui.header("Sightings & History", "Every stored detection, searchable and exportable.", "prints")
 
 IMG = (".jpg", ".jpeg", ".png", ".webp")
 species = ["All"] + sorted({s["common_name"] for s in db.list_species()} | {"Unknown"})
@@ -23,7 +23,7 @@ rows = db.search_sightings(species=None if sp == "All" else sp, tiger_id=None if
 if d1:   # compared as local calendar days after parsing, so mixed UTC offsets cannot shift a record across the boundary
     rows = [r for r in rows if (aware(r["timestamp"]) or aware("1970-01-02T00:00:00")).astimezone().date() >= d1]
 
-t_grid, t_table = st.tabs(["🔍 Identification results", "📋 Table & export"])
+t_grid, t_table = st.tabs([":material/image_search: Identification results", ":material/table_rows: Table & export"])
 
 
 def conf_pill(v):
@@ -65,7 +65,7 @@ with t_grid:
                 st.caption(Path(path).name)
                 name = (top["species"] or "Unknown") if (top["species"] or "Unknown") != "Tiger" else (top["tiger_id"] or "Tiger")
                 st.markdown(f"<span class='sp-pill'>{name}</span>{conf_pill(top.get('confidence'))}<br>"
-                            f"<span style='color:#9fb3c8;font-size:12px'>{len(dets)} detection(s) · {top['timestamp'][:16].replace('T', ' ')}</span>", unsafe_allow_html=True)
+                            f"<span style='color:#b4c6ba;font-size:12px'>{len(dets)} detection(s) · {top['timestamp'][:16].replace('T', ' ')}</span>", unsafe_allow_html=True)
                 with st.expander("Detection details"):
                     for n, d in enumerate(dets[:1] if best_only else dets, 1):
                         sim = f"{d['similarity']:.3f}" if d.get("similarity") is not None else "n/a"

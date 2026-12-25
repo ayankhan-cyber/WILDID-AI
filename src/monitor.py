@@ -142,24 +142,35 @@ class StreamAnalyzer:
         d["done"] = True
         return self._emit(tiger_id, match, d, now)
 
+    @property
+    def here(self):
+        """The camera with its position right now. A fixed camera never moves; the live pipeline overrides this for phones."""
+        return self.camera
+
     def _near(self):
-        near = villages_in_range(self.camera, self.villages, max_km=1e6)[:1]
+        near = villages_in_range(self.here, self.villages, max_km=1e6)[:1]
         return near, (near[0][1] if near else None)
 
     def _save(self, species, individual, d, ts, label, similarity=None):
         """Capture into data/animals/... (image + coordinates) and the sightings table. Returns (image_path, record)."""
         _, snap, box = d["best"]
-        saved = store.save_capture(species, individual, snap, box, self.camera, ts,
+        saved = store.save_capture(species, individual, snap, box, self.here, ts,
                                    confidence=float(np.mean(d["scores"])), similarity=similarity, label=label)
         near, dist = self._near()
         rule_on = db.species_alert_enabled(species, self.db_path)
-        rec = {"tiger_id": individual, "species": species, "camera_id": self.camera["camera_id"], "timestamp": ts,
+        rec = {"tiger_id": individual, "species": species, "camera_id": self.here["camera_id"], "timestamp": ts,
                "image_path": saved["image"], "confidence": float(np.mean(d["scores"])), "similarity": similarity,
-               "latitude": self.camera.get("latitude"), "longitude": self.camera.get("longitude"),
+               "latitude": self.here.get("latitude"), "longitude": self.here.get("longitude"),
                "distance_km": dist, "nearest_village": near[0][0]["name"] if near else None,
                "alert_level": alert_level(dist) if rule_on else None, "source": "live", "is_demo": self.is_demo}
+        rec = self.enrich(rec, d, species, individual, similarity)
         db.save_sighting(rec, self.db_path)
+        store.annotate_meta(saved["meta"], rec)
         return saved["image"], rec, rule_on
+
+    def enrich(self, rec, d, species, individual, similarity):
+        """Hook: the live pipeline adds GPS status, model info and the analysis report. Default: record unchanged."""
+        return rec
 
     def _emit_species(self, species, d, now):
         """Any non-tiger animal: species-level record in its own folder, alert only if the species rule says so."""
@@ -167,9 +178,9 @@ class StreamAnalyzer:
         if not d.get("best"):
             return None
         image_path, rec, rule_on = self._save(species, None, d, ts, species)
-        ev = {"tiger_id": species, "species": species, "camera": self.camera, "timestamp": ts, "image_path": image_path,
+        ev = {"tiger_id": species, "species": species, "camera": self.here, "timestamp": ts, "image_path": image_path,
               "identity_reliable": False, "similarity": None, "confidence": rec["confidence"]}
-        ev["alerts"] = (self.alerts.dispatch(ev, villages_in_range(self.camera, self.villages)) if rule_on else [])
+        ev["alerts"] = (self.alerts.dispatch(ev, villages_in_range(self.here, self.villages)) if rule_on else [])
         return ev
 
     def _emit(self, tiger_id, match, d, now):
@@ -180,20 +191,20 @@ class StreamAnalyzer:
             image_path, rec, rule_on = self._save("Tiger", tiger_id, d, ts, tiger_id, sim)
         else:
             near, dist = self._near()
-            db.save_sighting({"tiger_id": tiger_id, "species": "Tiger", "camera_id": self.camera["camera_id"], "timestamp": ts,
+            db.save_sighting({"tiger_id": tiger_id, "species": "Tiger", "camera_id": self.here["camera_id"], "timestamp": ts,
                               "confidence": float(np.mean(d["scores"])), "similarity": sim, "distance_km": dist,
-                              "latitude": self.camera.get("latitude"), "longitude": self.camera.get("longitude"),
+                              "latitude": self.here.get("latitude"), "longitude": self.here.get("longitude"),
                               "nearest_village": near[0][0]["name"] if near else None,
                               "alert_level": alert_level(dist) if rule_on else None, "source": "live",
                               "is_demo": self.is_demo}, self.db_path)
-        ev = {"tiger_id": tiger_id, "camera": self.camera, "timestamp": ts, "image_path": image_path,
+        ev = {"tiger_id": tiger_id, "camera": self.here, "timestamp": ts, "image_path": image_path,
               "identity_reliable": self.reliable, "similarity": sim, "confidence": float(np.mean(d["scores"]))}
         if tiger_id not in ("UNIDENTIFIED", "UNKNOWN"):
             gdir = self.reid.gallery.gallery_dir
             log_sighting_to_folder(gdir, tiger_id, ev)                  # where/when, in the tiger's own folder
             if d.get("known") and d["embs"]:                            # matched an existing tiger: keep photo for review
                 add_pending_photo(gdir, tiger_id, self._best(d, 1)[0][2], ev)
-        ev["alerts"] = (self.alerts.dispatch(ev, villages_in_range(self.camera, self.villages)) if rule_on else [])
+        ev["alerts"] = (self.alerts.dispatch(ev, villages_in_range(self.here, self.villages)) if rule_on else [])
         return ev
 
 

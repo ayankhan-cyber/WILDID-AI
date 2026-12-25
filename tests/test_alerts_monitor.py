@@ -307,12 +307,12 @@ def test_password_gate(monkeypatch):
 
 def test_monitor_pid_detection(tmp_path, monkeypatch):
     from src import procs
-    monkeypatch.setattr(procs, "PIDFILE", tmp_path / "m.pid")
+    monkeypatch.setattr(config, "LOGS_DIR", tmp_path)
     assert procs.monitor_pid() is None
-    (tmp_path / "m.pid").write_text("999999")                  # no such process
+    (tmp_path / "monitor.pid").write_text("999999")            # no such process
     assert procs.monitor_pid() is None
     import os
-    (tmp_path / "m.pid").write_text(str(os.getpid()))          # a live process that is not monitor.py
+    (tmp_path / "monitor.pid").write_text(str(os.getpid()))    # a live process that is not monitor.py
     assert procs.monitor_pid() is None
 
 

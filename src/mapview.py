@@ -6,7 +6,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import folium
+from branca.element import MacroElement, Template
 
+from src import google_tiles
 from src.geo import haversine_km
 
 LEVEL_COLOR = {"RED": "#ff3b30", "YELLOW": "#f2a93b", "GREEN": "#2f9e5f", None: "#2f9e5f"}
@@ -94,7 +96,62 @@ def _label(m, ll, body_html, dy, bg="#ffffff", fg="#111111"):
         interactive=False).add_to(m)
 
 
-def view_for(points, pad_km=0.0, width_px=420):
+PLACES = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"
+ROADS = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}"
+
+
+def base_layer_names():
+    """Base maps that can be chosen now; Google's come first when the operator has added an API key."""
+    return [*google_tiles.available()[0], "Satellite", "Street", "Terrain", "Dark"]
+
+
+def add_base_layers(m, default):
+    google = google_tiles.available()[0]
+    names = [*google, "Satellite", "Street", "Terrain", "Dark"]
+    default = default if default in names else names[0]
+    for n, url in google.items():
+        folium.TileLayer(url, attr=google_tiles.ATTR, name=n, show=n == default, max_zoom=21).add_to(m)
+    folium.TileLayer("OpenStreetMap", name="Street", show=default == "Street").add_to(m)
+    folium.TileLayer(SAT, attr="Esri World Imagery", name="Satellite", show=default == "Satellite").add_to(m)
+    folium.TileLayer(TERRAIN, attr="Esri World Topo Map", name="Terrain", show=default == "Terrain").add_to(m)
+    folium.TileLayer(DARK, attr="Esri Dark Gray Canvas", name="Dark", show=default == "Dark").add_to(m)
+    if default == "Satellite":                                  # photos alone carry no names: lay roads and places over them
+        folium.TileLayer(ROADS, attr="Esri", name="Roads", overlay=True).add_to(m)
+        folium.TileLayer(PLACES, attr="Esri", name="Place names", overlay=True).add_to(m)
+
+
+def add_phones(m, phones):
+    """Phone cameras at the last position their GPS reported. Blue = live now, grey = an older position (time shown)."""
+    for p in phones:
+        ll, name = [p["latitude"], p["longitude"]], html.escape(p.get("name") or p["camera_id"])
+        when = "live now" if p["live"] else f"last seen {p['seen']:%d %b %H:%M}"
+        color = "#2563eb" if p["live"] else "#6b7280"
+        if p.get("accuracy_m"):
+            folium.Circle(ll, radius=p["accuracy_m"], color=color, weight=1, fill=True, fill_opacity=0.12).add_to(m)
+        link = f"https://www.google.com/maps/search/?api=1&query={ll[0]:.6f},{ll[1]:.6f}"
+        dot = (f"<div style='width:18px;height:18px;border-radius:50%;background:{color};border:3px solid #fff;box-sizing:border-box;"
+               "box-shadow:0 0 6px rgba(0,0,0,.6)'></div>")               # a 'you are here' dot; animal logos sit just above it
+        folium.Marker(ll, icon=folium.DivIcon(html=dot, icon_size=(18, 18), icon_anchor=(9, 9)), tooltip=f"Phone {name}: {when}",
+                      popup=folium.Popup(f"<b>{name}</b><br>{when}<br>{ll[0]:.5f}, {ll[1]:.5f}<br><a href='{link}' target='_blank' rel='noopener'>"
+                                         "Open in Google Maps</a>", max_width=240)).add_to(m)
+        _label(m, ll, f"{name}: {when}", 13, bg=color, fg="#ffffff")
+
+
+class FitContainer(MacroElement):
+    """Tells Leaflet when its box changes size (tabs, sidebar, slow page layout). Without it parts of the map stay grey."""
+    _template = Template("""
+        {% macro script(this, kwargs) %}
+        (function(map, view) {
+            new ResizeObserver(function() { map.invalidateSize({pan: false}); }).observe(map.getContainer());
+        })({{ this._parent.get_name() }}, {{ this.view }});
+        {% endmacro %}""")
+
+    def __init__(self, view=0):
+        super().__init__()
+        self._name, self.view = "FitContainer", int(view)       # a new `view` number makes the browser apply the map's view again
+
+
+def view_for(points, pad_km=0.0, width_px=420, height_px=560):
     """(center, zoom) that shows every point (plus pad_km around each). fit_bounds is unreliable inside Streamlit."""
     if not points:
         return (21.0, 79.0), 5
@@ -102,25 +159,29 @@ def view_for(points, pad_km=0.0, width_px=420):
     lat0, lat1 = min(p[0] for p in points) - pad, max(p[0] for p in points) + pad
     lon0, lon1 = min(p[1] for p in points) - pad, max(p[1] for p in points) + pad
     span = max(lat1 - lat0, (lon1 - lon0) * math.cos(math.radians((lat0 + lat1) / 2)), 0.004) * 1.25
-    zoom = int(max(5, min(16, math.floor(math.log2(360 * width_px / (256 * span))))))
+    zoom = math.log2(360 * width_px / (256 * span))
+    tall = (lat1 - lat0) / math.cos(math.radians((lat0 + lat1) / 2))           # a degree of latitude is taller on a web map
+    if tall > 0:
+        zoom = min(zoom, math.log2(360 * max(100, height_px - 80) / (256 * tall)))        # 80 px: room for the markers themselves
+    zoom = int(max(3, min(16, math.floor(zoom))))
     return ((lat0 + lat1) / 2, (lon0 + lon1) / 2), zoom
 
 
 def build_map(cameras, villages, sightings, red_km=2.0, yellow_km=5.0, now=None, hours=24, show_coords=False,
               default_layer="Street", activity=False, show_villages=True,
-              camera_labels=False, sighting_markers=False):
+              camera_labels=False, sighting_markers=False, phones=()):
     """activity: size a circle per camera by how many records it has."""
     now = now or datetime.now().astimezone()
     cams = [c for c in cameras if c.get("latitude") is not None]
     vills = [v for v in villages if v.get("latitude") is not None] if show_villages else []
     pts = [(c["latitude"], c["longitude"]) for c in cams] + [(v["latitude"], v["longitude"]) for v in vills]
+    pts += [(p["latitude"], p["longitude"]) for p in phones]
+    if sighting_markers:                               # records with their own GPS (phones have no fixed position)
+        pts += [(s["latitude"], s["longitude"]) for s in sightings[:400] if s.get("latitude") is not None and s.get("longitude") is not None]
     pad = red_km if vills else 0.5
     center, zoom = view_for(pts, pad_km=pad)   # keep the 2 km ring in view; the 5 km ring may extend past the edge
     m = folium.Map(location=center, zoom_start=zoom, tiles=None, control_scale=True)
-    folium.TileLayer("OpenStreetMap", name="Street", show=default_layer == "Street").add_to(m)
-    folium.TileLayer(SAT, attr="Esri World Imagery", name="Satellite", show=default_layer == "Satellite").add_to(m)
-    folium.TileLayer(TERRAIN, attr="Esri World Topo Map", name="Terrain", show=default_layer == "Terrain").add_to(m)
-    folium.TileLayer(DARK, attr="Esri Dark Gray Canvas", name="Dark", show=default_layer == "Dark").add_to(m)
+    add_base_layers(m, default_layer)
 
     if activity:   # one circle per camera, area grows with the number of records (like a heat-bubble layer)
         by_cam = {}
@@ -207,6 +268,8 @@ def build_map(cameras, villages, sightings, red_km=2.0, yellow_km=5.0, now=None,
             folium.Marker([lat, lon], icon=folium.Icon(color=color, icon="paw", prefix="fa"), popup=folium.Popup(pop, max_width=260),
                           tooltip=f"{who} · {t:%d %b %H:%M}" if t else who).add_to(cluster)
 
+    add_phones(m, phones)
+    FitContainer().add_to(m)
     legend = ("<div style='position:fixed;bottom:24px;left:12px;z-index:9999;background:rgba(15,29,22,.92);color:#e8efea;"
               "padding:10px 14px;border-radius:10px;font:13px sans-serif;line-height:1.6'>"
               "<b>How to read this map</b><br>🐅 Big marker = animal recorded in the selected period<br>"

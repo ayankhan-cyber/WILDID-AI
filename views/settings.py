@@ -7,7 +7,7 @@ from src import profile_db as db
 from src import ui
 
 ui.page_setup()
-ui.header("Settings & Users", "Thresholds, accounts, roles and the audit log.")
+ui.header("Settings & Users", "Thresholds, accounts, roles and the audit log.", "owl")
 
 t_users, t_thr, t_sys, t_audit = st.tabs(["Users & roles", "Thresholds", "System", "Audit log"])
 

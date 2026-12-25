@@ -7,11 +7,12 @@ from streamlit_folium import st_folium
 
 import config
 from src import cameras as cam_check
+from src import phone_gps
 from src import profile_db as db
 from src import ui
 from src.geo import haversine_km
 from src.intel import aware, since
-from src.mapview import build_map, to_geojson, with_photo_locations
+from src.mapview import base_layer_names, build_map, to_geojson, with_photo_locations
 
 
 
@@ -32,7 +33,7 @@ def render():
 
     st.markdown("## Map")
     if st.session_state.get("open_mode"):
-        st.warning("Open mode: no user accounts exist, so everyone using this app is an administrator. Create an administrator in Settings & Users.")
+        st.warning("Open mode: no user accounts exist, so everyone using this app is an administrator. Anyone who can open this app has full access.")
 
     PALETTE = ["#ef5350", "#fb8c00", "#fdb813", "#7ecb12", "#4cb050", "#26a69a", "#1fa2b8", "#2f8ff0"]
     BADGE = {"online": "#198754", "offline": "#dc3545", "disabled": "#495057", "unknown": "#6c757d"}
@@ -79,10 +80,10 @@ def render():
     def edit_dialog(c):
         with st.form("edit_loc"):
             name = st.text_input("Location name", c.get("name") or "")
-            la = st.number_input("Latitude", -90.0, 90.0, float(c["latitude"]), format="%.5f")
-            lo = st.number_input("Longitude", -180.0, 180.0, float(c["longitude"]), format="%.5f")
+            la = st.number_input("Latitude", -90.0, 90.0, c["latitude"], format="%.5f")
+            lo = st.number_input("Longitude", -180.0, 180.0, c["longitude"], format="%.5f")
             if st.form_submit_button("Save", type="primary"):
-                db.upsert_camera(c["camera_id"], name, la, lo, c.get("is_demo", 1), None)
+                db.upsert_camera(c["camera_id"], name, la, lo, c.get("is_demo", 1), c.get("source"))      # keep the live source
                 db.audit(ui.user(), "location_edit", c["camera_id"]); st.rerun()
 
 
@@ -108,7 +109,7 @@ def render():
         with st.container(border=True):
             h1, h2, h3 = st.columns([5, 2, 0.6], vertical_alignment="center")
             h1.markdown("### Interactive Map")
-            layer = h2.selectbox("Base map", ["Satellite", "Street", "Terrain", "Dark"], label_visibility="collapsed", key="f_layer")
+            layer = h2.selectbox("Base map", base_layer_names(), label_visibility="collapsed", key="f_layer")
             h3.button("", key="refresh", help="Reload", icon=":material/refresh:")
             with st.expander("Filters & download"):
                 with st.form("map_filters"):
@@ -153,7 +154,8 @@ def render():
 
             m = build_map(cams, vill, shown, config.RED_ALERT_DISTANCE_KM, config.YELLOW_ALERT_DISTANCE_KM, hours=min(hours, 24 * 3650),
                           show_coords=show_coords, default_layer=layer, activity=True,
-                          show_villages=villages_on, camera_labels=True, sighting_markers=True)
+                          show_villages=villages_on, camera_labels=True, sighting_markers=True,
+                          phones=phone_gps.positions(cams_all)[0] if show_coords else ())
             out = st_folium(m, height=760, width="stretch", returned_objects=["last_clicked"], key=f"tm_{layer}_{villages_on}",
                             center=tuple(m.location), zoom=m.options["zoom"])
             click = (out or {}).get("last_clicked")
@@ -215,7 +217,8 @@ def render():
                                     help="0 = webcam, rtsp/http URL, a video file or an image folder")
                 st.caption("Status changes only through the sync button (real connectivity test) or the block button (disable). It cannot be typed in.")
                 if show_coords:
-                    st.caption(f"GPS {c['latitude']:.5f}, {c['longitude']:.5f}")
+                    st.caption(f"GPS {c['latitude']:.5f}, {c['longitude']:.5f}" if c.get("latitude") is not None and c.get("longitude") is not None
+                               else "No fixed position (a phone sends its own location; see Wildlife Map)")
                 d1, d2 = st.columns(2)
                 if d1.button("Discard", width="stretch", disabled=not can_edit):
                     st.session_state.pop(f"mode_{pick}", None); st.session_state.pop(f"src_{pick}", None); st.rerun()

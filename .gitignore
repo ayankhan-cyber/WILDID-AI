@@ -10,3 +10,8 @@ models/
 database/*.db
 database/*.sqlite
 logs/
+tools/mediamtx/mediamtx.exe
+tools/mediamtx/LICENSE
+# made by the video server on each computer: a private key never belongs on GitHub
+tools/mediamtx/auto.key
+tools/mediamtx/auto.crt

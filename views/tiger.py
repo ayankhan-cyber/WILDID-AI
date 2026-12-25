@@ -14,13 +14,13 @@ from src.mapview import DARK, view_for
 from src.registry import merge_tigers, rename_tiger
 
 ui.page_setup()
-ui.header("Individual Animals", "Review detections, name individual animals, and (for tigers) search by stripe pattern.")
-st.info("Species and identity shown here are **candidates** until a reviewer confirms them. Tiger Re-ID uses a generic image model that has "
+ui.header("Individual Animals", "Review detections, name individual animals, and (for tigers) search by stripe pattern.", "stripes")
+st.caption("Species and identity shown here are **candidates** until a reviewer confirms them. Tiger Re-ID uses a generic image model that has "
         "**not** been validated on tiger data. Other species can only be named by hand. Nothing is confirmed automatically.")
 
 IMG = (".jpg", ".jpeg", ".png", ".webp")
 species_list = [s["common_name"] for s in db.list_species()]
-t_search, t_review, t_prof = st.tabs(["🔎 Tiger Re-ID search", "✅ Review queue", "🐾 Individuals"])
+t_search, t_review, t_prof = st.tabs([":material/image_search: Tiger Re-ID search", ":material/fact_check: Review queue", ":material/pets: Individuals"])
 
 # ------------------------------------------------------------ search (tigers only)
 with t_search:

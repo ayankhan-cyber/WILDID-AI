@@ -7,7 +7,8 @@ from streamlit.testing.v1 import AppTest
 import config
 from src import profile_db as db
 
-PAGES = ["overview", "detection", "tiger", "directory", "sightings", "records", "cameras", "alerts", "settings"]
+PAGES = ["overview", "detection", "tiger", "directory", "sightings", "records", "cameras", "alerts", "settings", "movements", "wildlife_map",
+         "live_stream"]
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -87,3 +88,21 @@ def test_previous_data_page_lists_species_and_each_tiger(seeded, tmp_path, monke
     assert [o for o in at.radio[0].options] == ["Deer  (1)", "Tiger  (2)"]
     at.radio[0].set_value("Tiger  (2)").run()
     assert not at.exception and "Raja  (1)" in at.selectbox[0].options and "TGR-001  (1)" in at.selectbox[0].options
+
+
+def test_live_stream_page_can_start_monitoring(seeded, monkeypatch):
+    from src import procs, streaming
+    started = []
+    monkeypatch.setattr(procs, "service_pid", lambda n: 1 if n in started else None)
+    monkeypatch.setattr(procs, "monitor_pid", lambda: None)
+    monkeypatch.setattr(procs, "start_service", lambda n, args=(): started.append(n))
+    monkeypatch.setattr(streaming, "server_up", lambda: True)
+    monkeypatch.setattr(streaming, "stream_status", lambda c: {"server_up": True, "live": False, "uptime_s": 0, "viewers": 0, "tracks": []})
+    from views.parts import connection
+    monkeypatch.setattr(connection, "detector_status", lambda: {})
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    db.upsert_camera("P", "Phone", None, None, 1, "http://127.0.0.1:9/video", camera_type="PHONE")
+    at = AppTest.from_file(str(ROOT / "views" / "live_stream.py"), default_timeout=90).run()
+    next(b for b in at.button if b.label == "Start live monitoring").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert started == ["stream", "detect"] and not [b for b in at.button if b.label == "Start live monitoring"]
